@@ -2,6 +2,11 @@
  * Motor de cronometragem baseado em timestamps absolutos (Date.now()).
  * Garante precisão dos 10 minutos e da duração de cada contração mesmo se
  * o navegador/app for minimizado ou o iPhone bloquear a tela.
+ *
+ * Consenso obstétrico adotado (ACOG / Williams / FIGO / FEBRASGO / Rezende):
+ * - Duração (durationSec): do início ao término da mesma contração.
+ * - Intervalo (intervalSec): do INÍCIO de uma contração até o INÍCIO da seguinte (ciclo contrátil).
+ * - Repouso / Pausa (restSec): do TÉRMINO de uma contração até o INÍCIO da seguinte (relaxamento uterino).
  */
 
 export const DEFAULT_DURATION_MS = 10 * 60 * 1000; // 600.000 ms (10 min)
@@ -40,22 +45,63 @@ export function createInitialState(durationMs = DEFAULT_DURATION_MS) {
 }
 
 /**
- * Recalcula índice sequencial (1-based) e intervalo em segundos
- * entre o início de uma contração e o início da anterior.
+ * Recalcula índice sequencial (1-based), offset de início/fim na linha do tempo (em segundos inteiros),
+ * intervalo obstétrico início-a-início (intervalSec) e tempo de repouso uterino fim-a-início (restSec),
+ * garantindo consistência matemática exata:
+ *   Início[i-1] + Intervalo[i] === Início[i]
+ *   Duração[i-1] + Repouso[i]  === Intervalo[i]
  */
-export function recomputeSequences(contractions) {
+export function recomputeSequences(contractions, sessionStartTs = null) {
   const sorted = [...contractions].sort((a, b) => a.startTs - b.startTs);
-  return sorted.map((item, idx) => {
-    const intervalSec =
-      idx === 0
-        ? null
-        : Math.max(1, Math.round((item.startTs - sorted[idx - 1].startTs) / 1000));
-    return {
+  const hasSessionRef = typeof sessionStartTs === 'number' && Number.isFinite(sessionStartTs);
+  const anchorTs = hasSessionRef ? sessionStartTs : sorted[0]?.startTs ?? 0;
+
+  const result = [];
+  for (let idx = 0; idx < sorted.length; idx += 1) {
+    const item = sorted[idx];
+    const durationSec = Math.max(
+      1,
+      Number.isFinite(item.durationSec) && item.durationSec > 0
+        ? Math.round(item.durationSec)
+        : Math.floor(Math.max(0, (item.endTs ?? item.startTs) - item.startTs) / 1000)
+    );
+
+    let rawOffsetSec;
+    if (hasSessionRef) {
+      rawOffsetSec = Math.max(0, Math.floor((item.startTs - sessionStartTs) / 1000));
+    } else if (typeof item.offsetSec === 'number' && Number.isFinite(item.offsetSec) && item.offsetSec >= 0) {
+      rawOffsetSec = Math.round(item.offsetSec);
+    } else {
+      rawOffsetSec = Math.max(0, Math.floor((item.startTs - anchorTs) / 1000));
+    }
+
+    let offsetSec = rawOffsetSec;
+    let intervalSec = null;
+    let restSec = null;
+
+    if (idx > 0) {
+      const prev = result[idx - 1];
+      const prevEndOffsetSec = prev.offsetSec + prev.durationSec;
+      // Garante que contrações sequenciais nunca se sobreponham na linha do tempo em segundos
+      offsetSec = Math.max(rawOffsetSec, prevEndOffsetSec);
+      intervalSec = Math.max(1, offsetSec - prev.offsetSec);
+      restSec = Math.max(0, offsetSec - prevEndOffsetSec);
+    }
+
+    const endOffsetSec = offsetSec + durationSec;
+
+    result.push({
       ...item,
       index: idx + 1,
+      durationSec,
+      offsetSec,
+      endOffsetSec,
       intervalSec,
-    };
-  });
+      restSec,
+    });
+  }
+
+  return result;
 }
 
 export function startSession(state, now = Date.now()) {
@@ -87,11 +133,11 @@ export function startContraction(state, now = Date.now()) {
   if (now >= maxEnd) {
     return finishSession(state, maxEnd, false);
   }
-  const lastStartTs =
+  const lastBoundaryTs =
     state.contractions.length > 0
-      ? Math.max(...state.contractions.map((c) => c.startTs))
+      ? Math.max(...state.contractions.map((c) => Math.max(c.startTs, c.endTs ?? c.startTs)))
       : state.sessionStartTs;
-  const clampedStartTs = Math.max(state.sessionStartTs, lastStartTs, now);
+  const clampedStartTs = Math.max(state.sessionStartTs, lastBoundaryTs, now);
 
   return {
     ...state,
@@ -119,8 +165,9 @@ export function setActiveIntensity(state, intensity) {
 
 function buildClosedContraction(active, endTs, sessionStartTs) {
   const safeEnd = Math.max(active.startTs, endTs);
-  const durationSec = Math.max(1, Math.round((safeEnd - active.startTs) / 1000));
-  const offsetSec = Math.max(0, Math.round((active.startTs - sessionStartTs) / 1000));
+  // Usa Math.floor para coincidir exatamente com o contador em tempo real visto na tela
+  const durationSec = Math.max(1, Math.floor((safeEnd - active.startTs) / 1000));
+  const offsetSec = Math.max(0, Math.floor((active.startTs - sessionStartTs) / 1000));
   return {
     id: active.id,
     index: 0,
@@ -128,7 +175,9 @@ function buildClosedContraction(active, endTs, sessionStartTs) {
     endTs: safeEnd,
     durationSec,
     intervalSec: null,
+    restSec: null,
     offsetSec,
+    endOffsetSec: offsetSec + durationSec,
     intensity: active.intensity || null,
   };
 }
@@ -140,7 +189,7 @@ export function stopContraction(state, now = Date.now()) {
   const maxEnd = state.sessionStartTs + state.durationMs;
   const endTs = Math.min(now, maxEnd);
   const closed = buildClosedContraction(state.activeContraction, endTs, state.sessionStartTs);
-  const contractions = recomputeSequences([...state.contractions, closed]);
+  const contractions = recomputeSequences([...state.contractions, closed], state.sessionStartTs);
 
   return {
     ...state,
@@ -174,7 +223,7 @@ export function deleteContraction(state, contractionId) {
   const filtered = state.contractions.filter((c) => c.id !== contractionId);
   return {
     ...state,
-    contractions: recomputeSequences(filtered),
+    contractions: recomputeSequences(filtered, state.sessionStartTs),
   };
 }
 
@@ -188,7 +237,7 @@ export function finishSession(state, now = Date.now(), endedEarly = false) {
   let contractions = state.contractions;
   if (state.activeContraction) {
     const closed = buildClosedContraction(state.activeContraction, endTs, state.sessionStartTs);
-    contractions = recomputeSequences([...contractions, closed]);
+    contractions = recomputeSequences([...contractions, closed], state.sessionStartTs);
   }
 
   return {
@@ -268,7 +317,7 @@ export function computeStats(state) {
   const count = contractions.length;
   const observedSec =
     state && state.sessionStartTs !== null && state.sessionEndTs !== null
-      ? Math.max(1, Math.round((state.sessionEndTs - state.sessionStartTs) / 1000))
+      ? Math.max(1, Math.floor((state.sessionEndTs - state.sessionStartTs) / 1000))
       : state
       ? Math.round(state.durationMs / 1000)
       : 600;
@@ -281,6 +330,10 @@ export function computeStats(state) {
       maxDurationSec: null,
       avgIntervalSec: null,
       lastIntervalSec: null,
+      liveLastIntervalSec: null,
+      avgRestSec: null,
+      lastRestSec: null,
+      liveLastRestSec: null,
       intensitySummary: '—',
       observedSec,
     };
@@ -300,6 +353,35 @@ export function computeStats(state) {
     : null;
   const lastIntervalSec = intervals.length ? intervals[intervals.length - 1] : null;
 
+  const rests = contractions
+    .map((c) => c.restSec)
+    .filter((v) => typeof v === 'number' && v >= 0);
+
+  const avgRestSec = rests.length
+    ? Math.round(rests.reduce((a, b) => a + b, 0) / rests.length)
+    : null;
+  const lastRestSec = rests.length ? rests[rests.length - 1] : null;
+
+  // Assim que uma nova contração se inicia (activeContraction), o intervalo início-a-início
+  // e o tempo de repouso desde a última contração já estão definidos para exibição imediata.
+  let liveLastIntervalSec = lastIntervalSec;
+  let liveLastRestSec = lastRestSec;
+  if (
+    state?.status === 'running' &&
+    state.activeContraction &&
+    typeof state.sessionStartTs === 'number'
+  ) {
+    const prev = contractions[contractions.length - 1];
+    const prevEndOffset = prev.offsetSec + prev.durationSec;
+    const rawActiveOffset = Math.max(
+      0,
+      Math.floor((state.activeContraction.startTs - state.sessionStartTs) / 1000)
+    );
+    const activeOffset = Math.max(rawActiveOffset, prevEndOffset);
+    liveLastIntervalSec = Math.max(1, activeOffset - prev.offsetSec);
+    liveLastRestSec = Math.max(0, activeOffset - prevEndOffset);
+  }
+
   return {
     count,
     avgDurationSec,
@@ -307,6 +389,10 @@ export function computeStats(state) {
     maxDurationSec,
     avgIntervalSec,
     lastIntervalSec,
+    liveLastIntervalSec,
+    avgRestSec,
+    lastRestSec,
+    liveLastRestSec,
     intensitySummary: summarizeIntensities(contractions),
     observedSec,
   };

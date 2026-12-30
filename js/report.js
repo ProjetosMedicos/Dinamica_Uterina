@@ -1,6 +1,10 @@
 /**
  * Formatação do relatório obstétrico de Dinâmica Uterina para evolução,
  * cópia em um toque e compartilhamento nativo (app Notas no iOS via navigator.share).
+ *
+ * Adota o consenso obstétrico:
+ * - Intervalo: início de uma contração ao início da seguinte (ciclo contrátil).
+ * - Repouso: término de uma contração ao início da seguinte (relaxamento uterino).
  */
 
 import {
@@ -77,9 +81,11 @@ export function formatEvolutionReport(session, mode = 'full') {
       stats.count === 1
         ? `${listDurations}`
         : `${listDurations} (média ${stats.avgDurationSec}")`;
+    const restShort =
+      stats.avgRestSec !== null ? ` (repouso ${formatIntervalSec(stats.avgRestSec)})` : '';
     const intPart =
       stats.avgIntervalSec !== null
-        ? ` | Int. médio: ${formatIntervalSec(stats.avgIntervalSec)}`
+        ? ` | Int. médio (início–início): ${formatIntervalSec(stats.avgIntervalSec)}${restShort}`
         : '';
     return `${header} ${freqText} — ${durPart}${intPart} | ${stats.intensitySummary}.${notes ? ` Obs.: ${notes}` : ''}`;
   }
@@ -121,9 +127,12 @@ export function formatEvolutionReport(session, mode = 'full') {
       ? `${stats.avgDurationSec}s`
       : `${stats.minDurationSec}–${stats.maxDurationSec}s (média ${stats.avgDurationSec}s)`;
 
+  const restSummaryPart =
+    stats.avgRestSec !== null ? ` | Repouso médio: ${formatIntervalSec(stats.avgRestSec)}` : '';
+
   const intSummaryPart =
     stats.avgIntervalSec !== null
-      ? ` | Intervalo médio: ${formatIntervalSec(stats.avgIntervalSec)}`
+      ? ` | Intervalo médio (início–início): ${formatIntervalSec(stats.avgIntervalSec)}${restSummaryPart}`
       : ' | Intervalo: — (1 contração)';
 
   const summaryPrefix = isPartial
@@ -137,10 +146,22 @@ export function formatEvolutionReport(session, mode = 'full') {
   lines.push('Registro sequencial:');
   for (const c of contractions) {
     const labelInt = c.intensity ? INTENSITY_LABELS[c.intensity] : 'Não informada';
+    const endOffset =
+      typeof c.endOffsetSec === 'number' && Number.isFinite(c.endOffsetSec)
+        ? c.endOffsetSec
+        : c.offsetSec + c.durationSec;
+    const periodStr = `${formatOffsetMMSS(c.offsetSec)}–${formatOffsetMMSS(endOffset)}`;
+    const intervalDetail =
+      c.intervalSec !== null
+        ? c.restSec !== null && c.restSec !== undefined
+          ? `Intervalo: ${formatIntervalSec(c.intervalSec)} (repouso ${formatIntervalSec(c.restSec)})`
+          : `Intervalo: ${formatIntervalSec(c.intervalSec)}`
+        : null;
+
     const parts = [
       `${c.index}. ${formatDurationSec(c.durationSec)}`,
-      c.intervalSec !== null ? `Intervalo: ${formatIntervalSec(c.intervalSec)}` : null,
-      `Início: ${formatOffsetMMSS(c.offsetSec)}`,
+      intervalDetail,
+      `Período: ${periodStr}`,
       `Intensidade: ${labelInt}`,
     ].filter(Boolean);
     lines.push(parts.join(' | '));
@@ -152,9 +173,11 @@ export function formatEvolutionReport(session, mode = 'full') {
   }
 
   lines.push('');
+  const evoRest =
+    stats.avgRestSec !== null ? `, repouso médio de ${formatIntervalSec(stats.avgRestSec)}` : '';
   const evoInterval =
     stats.avgIntervalSec !== null
-      ? `, intervalo médio de ${formatIntervalSec(stats.avgIntervalSec)}`
+      ? `, intervalo médio início–início de ${formatIntervalSec(stats.avgIntervalSec)}${evoRest}`
       : '';
   const evoVerb = stats.count === 1 ? 'contração de' : 'contrações com duração média de';
   if (isPartial) {

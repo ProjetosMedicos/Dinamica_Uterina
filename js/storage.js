@@ -20,7 +20,7 @@ function isValidIntensity(val) {
   return val === 'fraca' || val === 'moderada' || val === 'forte';
 }
 
-export function sanitizeContraction(raw) {
+export function sanitizeContraction(raw, sessionStartTs = null) {
   if (!raw || typeof raw !== 'object') return null;
   const startTs = Number(raw.startTs);
   if (!Number.isFinite(startTs) || startTs < 0) return null;
@@ -30,9 +30,15 @@ export function sanitizeContraction(raw) {
   const durationSec =
     Number.isFinite(durationSecRaw) && durationSecRaw > 0
       ? Math.round(durationSecRaw)
-      : Math.max(1, Math.round((endTs - startTs) / 1000));
-  const offsetSecRaw = Number(raw.offsetSec);
-  const offsetSec = Number.isFinite(offsetSecRaw) && offsetSecRaw >= 0 ? Math.round(offsetSecRaw) : 0;
+      : Math.max(1, Math.floor((endTs - startTs) / 1000));
+
+  const hasRawOffset = raw.offsetSec !== null && raw.offsetSec !== undefined && Number.isFinite(Number(raw.offsetSec));
+  const offsetSec =
+    typeof sessionStartTs === 'number' && Number.isFinite(sessionStartTs)
+      ? Math.max(0, Math.floor((startTs - sessionStartTs) / 1000))
+      : hasRawOffset && Number(raw.offsetSec) >= 0
+      ? Math.round(Number(raw.offsetSec))
+      : 0;
 
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `c_${startTs.toString(36)}`,
@@ -41,10 +47,15 @@ export function sanitizeContraction(raw) {
     endTs,
     durationSec,
     intervalSec:
-      Number.isFinite(Number(raw.intervalSec)) && Number(raw.intervalSec) > 0
+      raw.intervalSec !== null && raw.intervalSec !== undefined && Number.isFinite(Number(raw.intervalSec)) && Number(raw.intervalSec) > 0
         ? Math.round(Number(raw.intervalSec))
         : null,
+    restSec:
+      raw.restSec !== null && raw.restSec !== undefined && Number.isFinite(Number(raw.restSec)) && Number(raw.restSec) >= 0
+        ? Math.round(Number(raw.restSec))
+        : null,
     offsetSec,
+    endOffsetSec: offsetSec + durationSec,
     intensity: isValidIntensity(raw.intensity) ? raw.intensity : null,
   };
 }
@@ -81,7 +92,7 @@ export function sanitizeSession(raw) {
       : null;
 
   const contractionsList = Array.isArray(raw.contractions)
-    ? raw.contractions.map(sanitizeContraction).filter(Boolean)
+    ? raw.contractions.map((c) => sanitizeContraction(c, sessionStartTs)).filter(Boolean)
     : [];
 
   let activeContraction = null;
@@ -109,7 +120,7 @@ export function sanitizeSession(raw) {
     patientLabel: typeof raw.patientLabel === 'string' ? raw.patientLabel : '',
     notes: typeof raw.notes === 'string' ? raw.notes : '',
     activeContraction,
-    contractions: recomputeSequences(contractionsList),
+    contractions: recomputeSequences(contractionsList, sessionStartTs),
     savedAt: Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : null,
   };
 }
@@ -245,7 +256,8 @@ export function buildHistoryCsv(history) {
     'Duração Avaliada (s)',
     'Contrações',
     'Duração Média (s)',
-    'Intervalo Médio (s)',
+    'Intervalo Médio Início-Início (s)',
+    'Repouso Médio (s)',
     'Intensidade',
     'Detalhes',
     'Observações',
@@ -273,6 +285,7 @@ export function buildHistoryCsv(history) {
         stats.count,
         stats.avgDurationSec ?? '',
         stats.avgIntervalSec ?? '',
+        stats.avgRestSec ?? '',
         stats.intensitySummary === '—' ? 'Ausente' : stats.intensitySummary,
         details,
         entry.notes || '',

@@ -290,8 +290,9 @@ textarea:focus-visible {
 
 .status-pill-subtle {
   color: var(--ink-muted);
-  padding-left: 6px;
-  border-left: 1px solid var(--border);
+  background: var(--surface-subtle);
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
 }
 
 .header-actions {

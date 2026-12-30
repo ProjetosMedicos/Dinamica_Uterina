@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dinamica-uterina-';
-const CACHE_NAME = 'dinamica-uterina-v2';
+const CACHE_NAME = 'dinamica-uterina-v3';
 
 const PRECACHE_ASSETS = [
   './',

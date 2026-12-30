@@ -368,13 +368,23 @@ function renderContractionList() {
     if (c.intervalSec !== null) {
       const iv = document.createElement('span');
       iv.className = 'c-interval';
+      iv.title = 'Intervalo obstétrico (início a início)';
       iv.textContent = `Int. ${formatIntervalSec(c.intervalSec)}`;
       mainLine.appendChild(iv);
     }
 
+    const endOffset =
+      typeof c.endOffsetSec === 'number' && Number.isFinite(c.endOffsetSec)
+        ? c.endOffsetSec
+        : c.offsetSec + c.durationSec;
+    const periodStr = `${formatOffsetMMSS(c.offsetSec)}–${formatOffsetMMSS(endOffset)}`;
+
     const offset = document.createElement('div');
     offset.className = 'c-offset';
-    offset.textContent = `Início em ${formatOffsetMMSS(c.offsetSec)}`;
+    offset.textContent =
+      c.restSec !== null && c.restSec !== undefined
+        ? `${periodStr} · Repouso ${formatIntervalSec(c.restSec)}`
+        : `Período ${periodStr}`;
 
     info.appendChild(mainLine);
     info.appendChild(offset);
@@ -709,7 +719,7 @@ function render() {
 
   const stats = computeStats(state);
   els.metricCount.textContent = String(stats.count);
-  els.metricInterval.textContent = formatIntervalSec(stats.lastIntervalSec);
+  els.metricInterval.textContent = formatIntervalSec(stats.liveLastIntervalSec);
   els.metricDuration.textContent = formatDurationSec(stats.avgDurationSec);
 
   els.idlePanel.hidden = isRunning;
@@ -1159,6 +1169,20 @@ window.addEventListener('pageshow', () => {
 // ============================================================================
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
+
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (!refreshing && state.status === 'idle') {
+      refreshing = true;
+      window.location.reload();
+    }
+  });
+
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('./sw.js', { scope: './' })
@@ -1166,6 +1190,7 @@ function registerServiceWorker() {
         if (reg.active) {
           els.offlineBadge.hidden = false;
         }
+        reg.update().catch(() => {});
         reg.addEventListener('updatefound', () => {
           const worker = reg.installing;
           if (!worker) return;
