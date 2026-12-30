@@ -166,8 +166,16 @@
             </div>
           </div>
 
-          <!-- Lista sequencial de contrações durante avaliação -->
+          <!-- Gráfico ao vivo + lista sequencial durante avaliação -->
           <div id="live-list-panel" class="list-panel" hidden>
+            <div class="chart-card chart-card-live">
+              <div class="section-header chart-header">
+                <h2 class="section-title">Gráfico (intensidade × tempo)</h2>
+                <span class="section-subtitle">Toque na onda</span>
+              </div>
+              <div id="live-chart-container" class="tocogram-container"></div>
+            </div>
+
             <div class="section-header">
               <h2 class="section-title">Registro sequencial</h2>
               <span id="live-list-subtitle" class="section-subtitle">Toque na intensidade para ajustar</span>
@@ -262,6 +270,15 @@
               <span class="kpi-val" id="report-kpi-int">—</span>
               <span class="kpi-lbl">Int. médio</span>
             </div>
+          </div>
+
+          <!-- Gráfico das contrações (intensidade × tempo) -->
+          <div class="chart-card">
+            <div class="section-header chart-header">
+              <h3 class="section-title-sm">Gráfico das contrações (intensidade × tempo)</h3>
+              <span class="section-subtitle">Toque na onda</span>
+            </div>
+            <div id="report-chart-container" class="tocogram-container"></div>
           </div>
 
           <!-- Lista editável de contrações registradas na prévia -->
@@ -372,8 +389,18 @@
         </button>
       </div>
 
-      <div class="preview-box modal-preview">
-        <pre id="detail-report-text" class="preview-pre"></pre>
+      <div class="modal-body-scroll">
+        <div class="chart-card">
+          <div class="section-header chart-header">
+            <h3 class="section-title-sm">Gráfico das contrações (intensidade × tempo)</h3>
+            <span class="section-subtitle">Toque na onda</span>
+          </div>
+          <div id="detail-chart-container" class="tocogram-container"></div>
+        </div>
+
+        <div class="preview-box">
+          <pre id="detail-report-text" class="preview-pre"></pre>
+        </div>
       </div>
 
       <div class="action-row-2">

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dinamica-uterina-';
-const CACHE_NAME = 'dinamica-uterina-v3';
+const CACHE_NAME = 'dinamica-uterina-v4';
 
 const PRECACHE_ASSETS = [
   './',
@@ -12,6 +12,7 @@ const PRECACHE_ASSETS = [
   './js/audio.js',
   './js/report.js',
   './js/storage.js',
+  './js/chart.js',
   './assets/keepawake.mp4',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',

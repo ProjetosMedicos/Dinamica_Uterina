@@ -49,6 +49,7 @@ import {
   saveHistoryEntry,
   savePrefs,
 } from './js/storage.js';
+import { createMiniContractionChart, renderContractionChart } from './js/chart.js';
 
 const INTENSITY_CYCLE = ['fraca', 'moderada', 'forte', null];
 const DOUBLE_TAP_GUARD_MS = 300;
@@ -81,6 +82,10 @@ let isSavedCurrent = false;
 let lastContractionStartClickTs = 0;
 let lastFocusedBeforeDetail = null;
 let lastFocusedBeforeConfirm = null;
+let selectedLiveChartId = null;
+let selectedReportChartId = null;
+let selectedDetailChartId = null;
+let lastLiveChartSecond = -1;
 
 // Referências DOM
 const els = {
@@ -122,6 +127,7 @@ const els = {
   btnTestSound: document.getElementById('btn-test-sound'),
 
   liveListPanel: document.getElementById('live-list-panel'),
+  liveChartContainer: document.getElementById('live-chart-container'),
   contractionList: document.getElementById('contraction-list'),
 
   dockIdle: document.getElementById('dock-idle'),
@@ -146,6 +152,7 @@ const els = {
   reportKpiDu: document.getElementById('report-kpi-du'),
   reportKpiDur: document.getElementById('report-kpi-dur'),
   reportKpiInt: document.getElementById('report-kpi-int'),
+  reportChartContainer: document.getElementById('report-chart-container'),
   reportContractionsCard: document.getElementById('report-contractions-card'),
   reportPendingBadge: document.getElementById('report-pending-badge'),
   reportContractionsList: document.getElementById('report-contractions-list'),
@@ -173,6 +180,7 @@ const els = {
   detailModal: document.getElementById('detail-modal'),
   detailModalTitle: document.getElementById('detail-modal-title'),
   detailModalSub: document.getElementById('detail-modal-sub'),
+  detailChartContainer: document.getElementById('detail-chart-container'),
   detailReportText: document.getElementById('detail-report-text'),
   btnCloseDetail: document.getElementById('btn-close-detail'),
   btnDetailCopy: document.getElementById('btn-detail-copy'),
@@ -320,6 +328,18 @@ function tick() {
   updateTimerDigitsOnly(now);
 }
 
+function refreshLiveChart(now = Date.now()) {
+  if (!els.liveChartContainer || state.status !== 'running') return;
+  renderContractionChart(els.liveChartContainer, state, {
+    now,
+    selectedId: selectedLiveChartId,
+    onSelect: (id) => {
+      selectedLiveChartId = id;
+      refreshLiveChart();
+    },
+  });
+}
+
 function updateTimerDigitsOnly(now = Date.now()) {
   const rem = getRemainingMs(state, now);
   const elapsed = getElapsedMs(state, now);
@@ -335,6 +355,14 @@ function updateTimerDigitsOnly(now = Date.now()) {
       sec >= 120
         ? `${formatOffsetMMSS(sec)} · ${sec}s (≥2 min)`
         : `${formatOffsetMMSS(sec)} · ${sec}s`;
+  }
+
+  if (state.status === 'running') {
+    const wholeSec = Math.floor(elapsed / 1000);
+    if (wholeSec !== lastLiveChartSecond) {
+      lastLiveChartSecond = wholeSec;
+      refreshLiveChart(now);
+    }
   }
 }
 
@@ -555,6 +583,14 @@ function renderReportView() {
     els.reportContractionsList.innerHTML = '';
   }
 
+  renderContractionChart(els.reportChartContainer, state, {
+    selectedId: selectedReportChartId,
+    onSelect: (id) => {
+      selectedReportChartId = id;
+      renderReportView();
+    },
+  });
+
   const mode = prefs.reportMode === 'short' ? 'short' : 'full';
   els.btnFormatFull.classList.toggle('active', mode === 'full');
   els.btnFormatShort.classList.toggle('active', mode === 'short');
@@ -642,6 +678,9 @@ function renderHistoryView() {
     }
     btn.appendChild(meta);
 
+    // Mini-gráfico (intensidade × tempo) de cada dado salvo
+    btn.appendChild(createMiniContractionChart(entry));
+
     btn.addEventListener('click', () => openDetailModal(entry.id));
     frag.appendChild(btn);
   }
@@ -649,13 +688,25 @@ function renderHistoryView() {
   els.historyList.appendChild(frag);
 }
 
+function renderDetailChart(entry) {
+  renderContractionChart(els.detailChartContainer, entry, {
+    selectedId: selectedDetailChartId,
+    onSelect: (id) => {
+      selectedDetailChartId = id;
+      renderDetailChart(entry);
+    },
+  });
+}
+
 function openDetailModal(entryId) {
   const entry = history.find((item) => item.id === entryId);
   if (!entry) return;
   lastFocusedBeforeDetail = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   detailEntryId = entry.id;
+  selectedDetailChartId = null;
   els.detailModalTitle.textContent = entry.patientLabel || 'Dinâmica Uterina';
   els.detailModalSub.textContent = `${formatLocalDate(entry.sessionStartTs)} · ${formatLocalTime(entry.sessionStartTs)} – ${formatLocalTime(entry.sessionEndTs || entry.sessionStartTs)}`;
+  renderDetailChart(entry);
   els.detailReportText.textContent = formatEvolutionReport(entry, 'full');
   els.btnDetailCopy.classList.remove('is-copied');
   els.btnDetailCopy.textContent = 'Copiar';
@@ -733,6 +784,8 @@ function render() {
       els.patientInput.value = state.patientLabel || '';
     }
   } else {
+    lastLiveChartSecond = Math.floor(getElapsedMs(state) / 1000);
+    refreshLiveChart();
     renderContractionList();
     if (contracting) {
       const nextNum = state.contractions.length + 1;
@@ -848,6 +901,9 @@ els.btnStartSession.addEventListener('click', () => {
   currentTab = 'timer';
   isSavedCurrent = false;
   lastContractionStartClickTs = 0;
+  selectedLiveChartId = null;
+  selectedReportChartId = null;
+  lastLiveChartSecond = -1;
   persistState();
   startTickLoop();
   render();
@@ -859,6 +915,7 @@ els.btnStartContraction.addEventListener('click', () => {
   audio.unlock();
   lastContractionStartClickTs = now;
   state = startContraction(state, now);
+  selectedLiveChartId = state.activeContraction?.id || null;
   persistState();
   render();
 });
@@ -871,6 +928,8 @@ els.btnStopContraction.addEventListener('click', () => {
     return;
   }
   state = stopContraction(state, now);
+  const newest = state.contractions[state.contractions.length - 1];
+  selectedLiveChartId = newest ? newest.id : null;
   persistState();
   render();
 });
@@ -878,6 +937,7 @@ els.btnStopContraction.addEventListener('click', () => {
 els.btnDiscardContraction.addEventListener('click', () => {
   if (handlePossibleExpiry(Date.now())) return;
   state = discardActiveContraction(state);
+  selectedLiveChartId = null;
   persistState();
   render();
   showToast('Contração descartada.');
@@ -893,6 +953,7 @@ for (const btn of els.intensityBtns) {
     for (const b of els.intensityBtns) {
       b.setAttribute('aria-pressed', String(b.dataset.intensity === state.activeContraction?.intensity));
     }
+    refreshLiveChart();
   });
 }
 
@@ -1022,6 +1083,9 @@ els.btnNewSession.addEventListener('click', () => {
     clearActiveSession();
     state = createInitialState(configuredDurationMs);
     isSavedCurrent = false;
+    selectedLiveChartId = null;
+    selectedReportChartId = null;
+    lastLiveChartSecond = -1;
     currentTab = 'timer';
     render();
   };
