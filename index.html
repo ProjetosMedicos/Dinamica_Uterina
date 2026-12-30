@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Dinâmica Uterina — Cronômetro Obstétrico</title>
+  <meta name="description" content="Cronômetro obstétrico mobile-first para avaliação de dinâmica uterina em 10 minutos, com registro de duração, intervalo, intensidade, relatório para evolução e funcionamento offline.">
+  <meta name="theme-color" content="#0F766E" id="meta-theme-color">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" id="meta-apple-status-bar">
+  <meta name="apple-mobile-web-app-title" content="Dinâmica">
+  <meta name="format-detection" content="telephone=no">
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Vídeo silencioso 1x1 para fallback de Screen Wake Lock no Safari iOS -->
+  <video id="wakelock-video" class="wakelock-video" playsinline muted loop preload="auto" aria-hidden="true" src="./assets/keepawake.mp4"></video>
+
+  <div class="app-shell">
+    <!-- Cabeçalho compacto -->
+    <header class="app-header">
+      <div class="brand-group">
+        <img src="./icons/icon-192.png" alt="" class="brand-icon" width="32" height="32">
+        <div class="brand-text">
+          <h1 class="app-title">Dinâmica Uterina</h1>
+          <div class="status-row">
+            <span id="wakelock-badge" class="status-pill" data-state="inactive">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="wakelock-label">Pronto</span>
+            </span>
+            <span id="offline-badge" class="status-pill status-pill-subtle" hidden>Offline pronto</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="btn-sound-toggle" type="button" class="icon-btn" aria-label="Alternar aviso sonoro" aria-pressed="true" title="Aviso sonoro">
+          <svg id="icon-sound-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="icon-sound-off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+
+        <button id="btn-theme-toggle" type="button" class="icon-btn" aria-label="Alternar modo noturno para sala de parto" aria-pressed="false" title="Modo noturno">
+          <svg id="icon-theme-moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg id="icon-theme-sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Navegação segmentada (oculta durante cronometragem ativa) -->
+    <nav id="main-tabs" class="segmented-tabs" aria-label="Seções do aplicativo">
+      <button id="tab-timer" type="button" class="tab-btn active" data-tab="timer" aria-current="page">
+        Cronômetro
+      </button>
+      <button id="tab-history" type="button" class="tab-btn" data-tab="history">
+        Histórico <span id="history-count-badge" class="count-badge" hidden>0</span>
+      </button>
+    </nav>
+
+    <!-- Conteúdo principal -->
+    <main class="app-main">
+      <!-- VIEW 1: CRONÔMETRO -->
+      <section id="view-timer" class="view view-timer" aria-label="Cronômetro de dinâmica uterina">
+        <div class="timer-scroll">
+          <!-- Cartão principal do relógio -->
+          <div id="hero-timer-card" class="hero-card" data-status="idle">
+            <div class="hero-top">
+              <span id="timer-caption" class="hero-caption">TEMPO RESTANTE</span>
+              <button id="btn-end-early" type="button" class="text-danger-btn" hidden>
+                Encerrar
+              </button>
+            </div>
+
+            <div id="timer-display" class="timer-digits" aria-live="off">10:00</div>
+
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="timer-progress-bar">
+              <div id="timer-progress-fill" class="progress-fill"></div>
+            </div>
+
+            <!-- Resumo numérico em 3 colunas -->
+            <div class="metrics-grid">
+              <div class="metric-cell">
+                <span class="metric-value" id="metric-count">0</span>
+                <span class="metric-label">Contrações</span>
+              </div>
+              <div class="metric-divider" aria-hidden="true"></div>
+              <div class="metric-cell">
+                <span class="metric-value" id="metric-interval">—</span>
+                <span class="metric-label">Últ. intervalo</span>
+              </div>
+              <div class="metric-divider" aria-hidden="true"></div>
+              <div class="metric-cell">
+                <span class="metric-value" id="metric-duration">—</span>
+                <span class="metric-label">Dur. média</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Painel inicial (idle) -->
+          <div id="idle-panel" class="idle-panel">
+            <div class="field-card">
+              <label for="patient-input" class="field-label">Identificação opcional (leito ou iniciais)</label>
+              <input
+                id="patient-input"
+                type="text"
+                class="text-input"
+                placeholder="Ex.: Leito 04 — M.S."
+                maxlength="60"
+                autocomplete="off"
+                autocapitalize="words"
+              >
+            </div>
+
+            <div class="guide-card">
+              <h2 class="guide-title">Uso rápido à beira-leito</h2>
+              <ul class="guide-list">
+                <li>Toque em <strong>Iniciar Dinâmica</strong> para abrir a contagem de 10 minutos e manter a tela ativa.</li>
+                <li>A cada contração, toque para iniciar/encerrar e classifique a intensidade (<strong>Fraca</strong>, <strong>Moderada</strong> ou <strong>Forte</strong>).</li>
+                <li>A contagem usa o relógio do aparelho (<code>Date.now()</code>) — permanece exata mesmo se você minimizar o app.</li>
+              </ul>
+              <div class="guide-footer">
+                <span class="privacy-note">Processamento 100% local no aparelho</span>
+                <button id="btn-test-sound" type="button" class="link-btn">Testar som</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lista sequencial de contrações durante avaliação -->
+          <div id="live-list-panel" class="list-panel" hidden>
+            <div class="section-header">
+              <h2 class="section-title">Registro sequencial</h2>
+              <span id="live-list-subtitle" class="section-subtitle">Toque na intensidade para ajustar</span>
+            </div>
+            <div id="contraction-list" class="contraction-list"></div>
+          </div>
+        </div>
+
+        <!-- Zona inferior fixa para alcance do polegar -->
+        <div class="thumb-dock">
+          <!-- Idle CTA -->
+          <div id="dock-idle" class="dock-group">
+            <button id="btn-start-session" type="button" class="primary-cta">
+              <span class="cta-main">Iniciar Dinâmica</span>
+              <span id="cta-start-sub" class="cta-sub">Avaliação padrão de 10 minutos</span>
+            </button>
+          </div>
+
+          <!-- Running: aguardando próxima contração -->
+          <div id="dock-waiting" class="dock-group" hidden>
+            <!-- Classificação rápida pendente da última contração -->
+            <div id="pending-intensity-bar" class="pending-intensity" hidden>
+              <span id="pending-intensity-label" class="pending-label">Classificar #1:</span>
+              <div class="pending-pills">
+                <button type="button" class="pill-btn pill-fraca" data-pending-intensity="fraca">Fraca +</button>
+                <button type="button" class="pill-btn pill-moderada" data-pending-intensity="moderada">Mod. ++</button>
+                <button type="button" class="pill-btn pill-forte" data-pending-intensity="forte">Forte +++</button>
+              </div>
+            </div>
+
+            <button id="btn-start-contraction" type="button" class="primary-cta cta-tall">
+              <span class="cta-main">Iniciar Contração</span>
+              <span class="cta-sub">Toque ao perceber início da contração</span>
+            </button>
+          </div>
+
+          <!-- Running: contração em andamento -->
+          <div id="dock-contracting" class="dock-group" hidden>
+            <div class="active-contraction-bar">
+              <div class="active-pulse-wrap">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span class="active-text">Contração <span id="active-contraction-num">#1</span></span>
+                <span id="active-contraction-timer" class="active-timer">00:00 · 0s</span>
+              </div>
+              <button id="btn-discard-contraction" type="button" class="discard-btn">Descartar</button>
+            </div>
+
+            <div class="intensity-grid" role="group" aria-label="Intensidade da contração atual">
+              <button type="button" class="intensity-btn" data-intensity="fraca" aria-pressed="false">
+                <span class="int-name">Fraca</span>
+                <span class="int-plus">+</span>
+              </button>
+              <button type="button" class="intensity-btn" data-intensity="moderada" aria-pressed="false">
+                <span class="int-name">Moderada</span>
+                <span class="int-plus">++</span>
+              </button>
+              <button type="button" class="intensity-btn" data-intensity="forte" aria-pressed="false">
+                <span class="int-name">Forte</span>
+                <span class="int-plus">+++</span>
+              </button>
+            </div>
+
+            <button id="btn-stop-contraction" type="button" class="contraction-cta cta-tall">
+              <span class="cta-main">Encerrar Contração</span>
+              <span class="cta-sub">Toque ao término da contração</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: PRÉVIA DO RELATÓRIO -->
+      <section id="view-report" class="view view-report" aria-label="Prévia do relatório de evolução" hidden>
+        <div class="report-scroll">
+          <div id="report-banner" class="report-banner">
+            <div class="banner-icon" aria-hidden="true">✓</div>
+            <div class="banner-copy">
+              <h2 id="report-banner-title" class="banner-title">Dinâmica concluída</h2>
+              <p id="report-banner-sub" class="banner-sub">10 minutos completos — confira o relatório abaixo</p>
+            </div>
+          </div>
+
+          <div class="report-kpis">
+            <div class="kpi-chip">
+              <span class="kpi-val" id="report-kpi-du">0/10'</span>
+              <span class="kpi-lbl">Frequência</span>
+            </div>
+            <div class="kpi-chip">
+              <span class="kpi-val" id="report-kpi-dur">—</span>
+              <span class="kpi-lbl">Dur. média</span>
+            </div>
+            <div class="kpi-chip">
+              <span class="kpi-val" id="report-kpi-int">—</span>
+              <span class="kpi-lbl">Int. médio</span>
+            </div>
+          </div>
+
+          <!-- Lista rápida para classificar pendências -->
+          <div id="report-unclassified-card" class="unclassified-card" hidden>
+            <div class="section-header">
+              <h3 class="section-title-sm">Ajustar intensidades pendentes</h3>
+            </div>
+            <div id="report-unclassified-list" class="unclassified-list"></div>
+          </div>
+
+          <div class="field-card">
+            <label for="report-patient-input" class="field-label">Identificação (leito / iniciais)</label>
+            <input id="report-patient-input" type="text" class="text-input" placeholder="Ex.: Leito 04 — M.S." maxlength="60" autocomplete="off">
+
+            <label for="report-notes-input" class="field-label field-label-spaced">Observações clínicas (opcional)</label>
+            <textarea id="report-notes-input" class="text-area" rows="2" placeholder="Ex.: Tônus basal normal, BCF 142 bpm, paciente tranquila."></textarea>
+          </div>
+
+          <div class="report-format-row">
+            <span class="format-label">Formato</span>
+            <div class="mini-segmented" role="group" aria-label="Formato do relatório">
+              <button id="btn-format-full" type="button" class="mini-seg-btn active" data-format="full">Evolução completa</button>
+              <button id="btn-format-short" type="button" class="mini-seg-btn" data-format="short">Resumo curto</button>
+            </div>
+          </div>
+
+          <div class="preview-box">
+            <pre id="report-preview-text" class="preview-pre"></pre>
+          </div>
+
+          <div class="report-actions">
+            <div class="action-row-2">
+              <button id="btn-copy-report" type="button" class="secondary-btn">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span id="copy-btn-label">Copiar</span>
+              </button>
+
+              <button id="btn-share-report" type="button" class="secondary-btn">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+                  <polyline points="16 6 12 2 8 6"></polyline>
+                  <line x1="12" y1="2" x2="12" y2="15"></line>
+                </svg>
+                <span>Enviar ao Notas</span>
+              </button>
+            </div>
+
+            <button id="btn-save-history" type="button" class="primary-btn">
+              <span id="save-btn-label">Confirmar e Salvar no Histórico</span>
+            </button>
+
+            <button id="btn-new-session" type="button" class="ghost-btn">
+              Nova Dinâmica
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: HISTÓRICO LOCAL -->
+      <section id="view-history" class="view view-history" aria-label="Histórico local de dinâmicas" hidden>
+        <div class="history-scroll">
+          <div class="history-toolbar">
+            <div>
+              <h2 class="section-title">Histórico local</h2>
+              <p id="history-subtitle" class="section-subtitle">Armazenado somente neste aparelho</p>
+            </div>
+            <div class="history-toolbar-btns">
+              <button id="btn-export-txt" type="button" class="chip-action-btn" disabled>TXT</button>
+              <button id="btn-export-csv" type="button" class="chip-action-btn" disabled>CSV</button>
+              <button id="btn-clear-history" type="button" class="chip-action-btn chip-danger" disabled>Limpar</button>
+            </div>
+          </div>
+
+          <div id="history-list" class="history-list"></div>
+
+          <div id="history-empty" class="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <polyline points="12 7 12 12 15 15"></polyline>
+              </svg>
+            </div>
+            <p class="empty-title">Nenhuma dinâmica salva</p>
+            <p class="empty-sub">Ao encerrar uma avaliação de 10 minutos, confirme o salvamento para consultar e exportar aqui.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal de detalhe do histórico -->
+  <div id="detail-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h2 id="detail-modal-title" class="modal-title">Relatório salvo</h2>
+          <p id="detail-modal-sub" class="modal-sub"></p>
+        </div>
+        <button id="btn-close-detail" type="button" class="icon-btn icon-btn-sm" aria-label="Fechar detalhes">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="preview-box modal-preview">
+        <pre id="detail-report-text" class="preview-pre"></pre>
+      </div>
+
+      <div class="action-row-2">
+        <button id="btn-detail-copy" type="button" class="secondary-btn">Copiar</button>
+        <button id="btn-detail-share" type="button" class="secondary-btn">Enviar ao Notas</button>
+      </div>
+      <button id="btn-detail-delete" type="button" class="ghost-danger-btn">Excluir este registro</button>
+    </div>
+  </div>
+
+  <!-- Modal de confirmação (substitui confirm() nativo) -->
+  <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+    <div class="modal-card">
+      <h2 id="confirm-title" class="modal-title">Confirmar ação</h2>
+      <p id="confirm-message" class="confirm-message"></p>
+      <div class="confirm-actions">
+        <button id="btn-confirm-cancel" type="button" class="secondary-btn">Cancelar</button>
+        <button id="btn-confirm-ok" type="button" class="primary-btn">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast de feedback discreto -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
