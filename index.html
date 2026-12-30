@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Dinâmica Uterina — Cronômetro Obstétrico</title>
   <meta name="description" content="Cronômetro obstétrico mobile-first para avaliação de dinâmica uterina em 10 minutos, com registro de duração, intervalo, intensidade, relatório para evolução e funcionamento offline.">
   <meta name="theme-color" content="#0F766E" id="meta-theme-color">
@@ -13,14 +13,30 @@
   <meta name="apple-mobile-web-app-title" content="Dinâmica">
   <meta name="format-detection" content="telephone=no">
 
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('du_prefs_v1');
+        var prefs = raw ? JSON.parse(raw) : null;
+        if (prefs && prefs.theme === 'dark') {
+          document.documentElement.dataset.theme = 'dark';
+          var tc = document.getElementById('meta-theme-color');
+          if (tc) tc.setAttribute('content', '#121D23');
+          var ab = document.getElementById('meta-apple-status-bar');
+          if (ab) ab.setAttribute('content', 'black-translucent');
+        }
+      } catch (e) {}
+    })();
+  </script>
+
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <!-- Vídeo silencioso 1x1 para fallback de Screen Wake Lock no Safari iOS -->
-  <video id="wakelock-video" class="wakelock-video" playsinline muted loop preload="auto" aria-hidden="true" src="./assets/keepawake.mp4"></video>
+  <!-- Vídeo silencioso 2x2 para fallback de Screen Wake Lock no Safari iOS -->
+  <video id="wakelock-video" class="wakelock-video" playsinline webkit-playsinline muted loop preload="auto" disablepictureinpicture disableremoteplayback tabindex="-1" aria-hidden="true" src="./assets/keepawake.mp4"></video>
 
   <div class="app-shell">
     <!-- Cabeçalho compacto -->
@@ -98,7 +114,7 @@
 
             <div id="timer-display" class="timer-digits" aria-live="off">10:00</div>
 
-            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="timer-progress-bar">
+            <div class="progress-track" role="progressbar" aria-label="Progresso da avaliação" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="timer-progress-bar">
               <div id="timer-progress-fill" class="progress-fill"></div>
             </div>
 
@@ -248,12 +264,13 @@
             </div>
           </div>
 
-          <!-- Lista rápida para classificar pendências -->
-          <div id="report-unclassified-card" class="unclassified-card" hidden>
+          <!-- Lista editável de contrações registradas na prévia -->
+          <div id="report-contractions-card" class="report-contractions-card" hidden>
             <div class="section-header">
-              <h3 class="section-title-sm">Ajustar intensidades pendentes</h3>
+              <h3 class="section-title-sm">Contrações registradas</h3>
+              <span id="report-pending-badge" class="pending-count-pill" hidden></span>
             </div>
-            <div id="report-unclassified-list" class="unclassified-list"></div>
+            <div id="report-contractions-list" class="report-contractions-list"></div>
           </div>
 
           <div class="field-card">
@@ -267,8 +284,8 @@
           <div class="report-format-row">
             <span class="format-label">Formato</span>
             <div class="mini-segmented" role="group" aria-label="Formato do relatório">
-              <button id="btn-format-full" type="button" class="mini-seg-btn active" data-format="full">Evolução completa</button>
-              <button id="btn-format-short" type="button" class="mini-seg-btn" data-format="short">Resumo curto</button>
+              <button id="btn-format-full" type="button" class="mini-seg-btn active" data-format="full" aria-pressed="true">Evolução completa</button>
+              <button id="btn-format-short" type="button" class="mini-seg-btn" data-format="short" aria-pressed="false">Resumo curto</button>
             </div>
           </div>
 

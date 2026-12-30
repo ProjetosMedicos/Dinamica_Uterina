@@ -124,6 +124,10 @@
   box-sizing: border-box;
 }
 
+html {
+  touch-action: manipulation;
+}
+
 html,
 body {
   margin: 0;
@@ -166,22 +170,23 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
-/* Vídeo fallback de Wake Lock */
+/* Vídeo fallback de Wake Lock (mantido acima do body para evitar throttle de oclusão do WebKit) */
 .wakelock-video {
   position: fixed;
-  width: 1px;
-  height: 1px;
-  opacity: 0.001;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
   pointer-events: none;
   bottom: 0;
   right: 0;
-  z-index: -1;
+  z-index: 1;
 }
 
 /* Shell principal (mobile-first, centralizado no desktop) */
 .app-shell {
   width: 100%;
   max-width: 480px;
+  height: 100%;
   height: 100dvh;
   margin: 0 auto;
   display: flex;
@@ -711,7 +716,8 @@ textarea:focus-visible {
 .c-main-line {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -891,11 +897,25 @@ textarea:focus-visible {
   color: var(--forte-ink);
 }
 
+.pill-btn[aria-pressed="true"].pill-fraca {
+  outline: 2px solid var(--fraca-solid);
+  outline-offset: -2px;
+}
+.pill-btn[aria-pressed="true"].pill-moderada {
+  outline: 2px solid var(--mod-solid);
+  outline-offset: -2px;
+}
+.pill-btn[aria-pressed="true"].pill-forte {
+  outline: 2px solid var(--forte-solid);
+  outline-offset: -2px;
+}
+
 /* Barra da contração ativa */
 .active-contraction-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-radius: var(--r-md);
@@ -905,7 +925,8 @@ textarea:focus-visible {
 .active-pulse-wrap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-width: 0;
 }
 
@@ -1091,30 +1112,53 @@ textarea:focus-visible {
   margin-top: 2px;
 }
 
-.unclassified-card {
+.report-contractions-card {
   background: var(--surface);
-  border: 1px solid var(--mod-solid);
+  border: 1px solid var(--border);
   border-radius: var(--r-md);
   padding: 12px;
 }
 
-.unclassified-list {
+.report-contractions-card.has-pending {
+  border-color: var(--mod-solid);
+}
+
+.pending-count-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--mod-bg);
+  color: var(--mod-ink);
+  white-space: nowrap;
+}
+
+.report-contractions-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
 }
 
-.unclassified-row {
+.report-contraction-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.report-contraction-row:first-child {
+  padding-top: 0;
+  border-top: none;
 }
 
 .report-format-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1179,6 +1223,7 @@ textarea:focus-visible {
 
 .secondary-btn,
 .primary-btn,
+.danger-btn,
 .ghost-btn,
 .ghost-danger-btn {
   min-height: 48px;
@@ -1195,6 +1240,7 @@ textarea:focus-visible {
 
 .secondary-btn:active,
 .primary-btn:active,
+.danger-btn:active,
 .ghost-btn:active,
 .ghost-danger-btn:active {
   transform: scale(0.985);
@@ -1223,6 +1269,11 @@ textarea:focus-visible {
   border: 1px solid var(--success);
 }
 
+.danger-btn {
+  background: var(--active);
+  color: var(--active-ink);
+}
+
 .ghost-btn {
   background: var(--surface-subtle);
   color: var(--ink-secondary);
@@ -1242,6 +1293,7 @@ textarea:focus-visible {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -1376,6 +1428,10 @@ textarea:focus-visible {
   justify-content: center;
   padding: 16px 12px calc(16px + var(--safe-bottom));
   z-index: 100;
+}
+
+#confirm-modal {
+  z-index: 120;
 }
 
 @media (min-width: 520px) {

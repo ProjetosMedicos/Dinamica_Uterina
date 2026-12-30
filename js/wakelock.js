@@ -1,6 +1,6 @@
 /**
  * Gerenciador de Screen Wake Lock API com reativação automática em visibilitychange
- * e fallback de vídeo MP4 mudo/inline para Safari no iOS (inclusive modo Tela de Início).
+ * e fallback de vídeo MP4 mudo/inline para Safari no iOS/iPadOS (inclusive Tela de Início).
  */
 
 export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
@@ -8,12 +8,23 @@ export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
   let wantActive = false;
   let mode = 'inactive'; // 'inactive' | 'native' | 'fallback' | 'unsupported'
   let acquiring = false;
+  let fallbackPlaying = false;
 
-  const hasNative = typeof navigator !== 'undefined' && 'wakeLock' in navigator && typeof navigator.wakeLock?.request === 'function';
+  const hasNative =
+    typeof navigator !== 'undefined' &&
+    'wakeLock' in navigator &&
+    typeof navigator.wakeLock?.request === 'function';
+
+  const isIOSDevice =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
   const isIOSStandalone =
     typeof window !== 'undefined' &&
+    isIOSDevice &&
     (window.navigator?.standalone === true ||
-      (/iPad|iPhone|iPod/.test(navigator.userAgent) && window.matchMedia?.('(display-mode: standalone)').matches));
+      window.matchMedia?.('(display-mode: standalone)').matches);
 
   function setMode(next) {
     if (mode !== next) {
@@ -24,25 +35,60 @@ export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
     }
   }
 
-  function startFallbackVideoSync() {
-    if (!videoEl) return false;
+  function handleVideoPause() {
+    fallbackPlaying = false;
+    if (
+      wantActive &&
+      document.visibilityState === 'visible' &&
+      (!sentinel || sentinel.released) &&
+      mode === 'fallback'
+    ) {
+      // Vídeo pausado externamente pelo SO (ex.: Economia de Energia / retorno sem gesto)
+      setMode('unsupported');
+    }
+  }
+
+  if (videoEl) {
+    videoEl.addEventListener('pause', handleVideoPause);
+  }
+
+  /**
+   * Inicia reprodução inline do vídeo mudo de forma síncrona (preserva o gesto do usuário no Safari)
+   * e só confirma modo 'fallback' após a Promise de play() resolver com sucesso.
+   */
+  function startFallbackVideo() {
+    if (!videoEl) return Promise.resolve(false);
     try {
       videoEl.muted = true;
       videoEl.playsInline = true;
+      videoEl.setAttribute('webkit-playsinline', '');
       videoEl.loop = true;
       const playPromise = videoEl.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          // Pode falhar se chamado fora de gesto do usuário ou economia de energia extrema
-        });
+      if (playPromise && typeof playPromise.then === 'function') {
+        return playPromise
+          .then(() => {
+            if (!wantActive) {
+              stopFallbackVideo();
+              return false;
+            }
+            fallbackPlaying = true;
+            return true;
+          })
+          .catch(() => {
+            fallbackPlaying = false;
+            return false;
+          });
       }
-      return true;
+      fallbackPlaying = !videoEl.paused;
+      return Promise.resolve(fallbackPlaying);
     } catch {
-      return false;
+      fallbackPlaying = false;
+      return Promise.resolve(false);
     }
   }
 
   function stopFallbackVideo() {
+    fallbackPlaying = false;
     if (!videoEl) return;
     try {
       videoEl.pause();
@@ -69,11 +115,13 @@ export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
           sentinel = null;
         }
         if (wantActive && document.visibilityState === 'visible') {
-          if (isIOSStandalone) {
+          if (fallbackPlaying) {
             setMode('fallback');
           } else {
-            // Tenta manter fallback se SO liberou nativo
-            setMode(startFallbackVideoSync() ? 'fallback' : 'inactive');
+            startFallbackVideo().then((ok) => {
+              if (!wantActive || (sentinel && !sentinel.released)) return;
+              setMode(ok ? 'fallback' : 'unsupported');
+            });
           }
         }
       });
@@ -93,32 +141,29 @@ export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
     acquiring = true;
 
     try {
-      // Em iOS sem suporte nativo ou em modo Tela de Início (standalone),
-      // dispara o vídeo inline de forma síncrona ainda dentro do gesto do usuário.
-      if (!hasNative || isIOSStandalone) {
-        startFallbackVideoSync();
+      // Em dispositivos sem suporte nativo ou em modo Tela de Início (iOS/iPadOS),
+      // dispara play() de forma síncrona ainda dentro do gesto do usuário.
+      let fallbackPromise = null;
+      if (!hasNative || isIOSStandalone || isIOSDevice) {
+        fallbackPromise = startFallbackVideo();
       }
 
       if (hasNative) {
-        const ok = await requestNative();
-        if (ok) {
-          // No iOS standalone, manter também o vídeo mudo ativo evita bugs conhecidos
-          // onde a Wake Lock nativa libera silenciosamente em alguns modelos/iOS.
+        const nativeOk = await requestNative();
+        if (!wantActive) return mode;
+        if (nativeOk) {
           if (!isIOSStandalone) {
             stopFallbackVideo();
-            setMode('native');
-          } else {
-            setMode('native');
           }
+          setMode('native');
           return mode;
         }
       }
 
-      if (videoEl && startFallbackVideoSync()) {
-        setMode('fallback');
-      } else {
-        setMode('unsupported');
-      }
+      const fallbackOk = fallbackPromise ? await fallbackPromise : await startFallbackVideo();
+      if (!wantActive) return mode;
+
+      setMode(fallbackOk ? 'fallback' : 'unsupported');
       return mode;
     } finally {
       acquiring = false;
@@ -144,16 +189,20 @@ export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
           if (ok) {
             setMode('native');
             if (isIOSStandalone) {
-              startFallbackVideoSync();
+              startFallbackVideo();
             }
-          } else if (startFallbackVideoSync()) {
-            setMode('fallback');
           } else {
-            setMode('unsupported');
+            startFallbackVideo().then((fbOk) => {
+              if (!wantActive || (sentinel && !sentinel.released)) return;
+              setMode(fbOk ? 'fallback' : 'unsupported');
+            });
           }
         });
-      } else if (mode === 'fallback' || isIOSStandalone) {
-        startFallbackVideoSync();
+      } else if (mode === 'fallback' || isIOSStandalone || mode === 'unsupported') {
+        startFallbackVideo().then((fbOk) => {
+          if (!wantActive || (sentinel && !sentinel.released)) return;
+          setMode(fbOk ? 'fallback' : 'unsupported');
+        });
       }
     }
   }
@@ -175,6 +224,9 @@ export function createWakeLockManager({ videoEl, onStatusChange } = {}) {
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener('pageshow', handlePageShow);
+    }
+    if (videoEl) {
+      videoEl.removeEventListener('pause', handleVideoPause);
     }
     release();
   }

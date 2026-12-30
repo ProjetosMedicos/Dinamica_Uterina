@@ -1,9 +1,9 @@
 /**
  * Persistência local segura via localStorage para histórico, sessão em andamento
- * e preferências, além de exportação em TXT e CSV (compatível com Excel/Numbers PT-BR).
+ * e preferências, com sanitização de dados e exportação TXT/CSV compatível com iOS.
  */
 
-import { INTENSITY_LABELS, computeStats } from './timer.js';
+import { DEFAULT_DURATION_MS, INTENSITY_LABELS, computeStats, recomputeSequences } from './timer.js';
 import { formatEvolutionReport, formatLocalDate, formatLocalTime } from './report.js';
 
 const KEY_HISTORY = 'du_history_v1';
@@ -15,6 +15,104 @@ const DEFAULT_PREFS = {
   theme: 'light', // 'light' | 'dark'
   reportMode: 'full', // 'full' | 'short'
 };
+
+function isValidIntensity(val) {
+  return val === 'fraca' || val === 'moderada' || val === 'forte';
+}
+
+export function sanitizeContraction(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const startTs = Number(raw.startTs);
+  if (!Number.isFinite(startTs) || startTs < 0) return null;
+  const endTsRaw = Number(raw.endTs);
+  const endTs = Number.isFinite(endTsRaw) && endTsRaw >= startTs ? endTsRaw : startTs;
+  const durationSecRaw = Number(raw.durationSec);
+  const durationSec =
+    Number.isFinite(durationSecRaw) && durationSecRaw > 0
+      ? Math.round(durationSecRaw)
+      : Math.max(1, Math.round((endTs - startTs) / 1000));
+  const offsetSecRaw = Number(raw.offsetSec);
+  const offsetSec = Number.isFinite(offsetSecRaw) && offsetSecRaw >= 0 ? Math.round(offsetSecRaw) : 0;
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `c_${startTs.toString(36)}`,
+    index: Number.isFinite(Number(raw.index)) ? Number(raw.index) : 1,
+    startTs,
+    endTs,
+    durationSec,
+    intervalSec:
+      Number.isFinite(Number(raw.intervalSec)) && Number(raw.intervalSec) > 0
+        ? Math.round(Number(raw.intervalSec))
+        : null,
+    offsetSec,
+    intensity: isValidIntensity(raw.intensity) ? raw.intensity : null,
+  };
+}
+
+/**
+ * Normaliza e valida um objeto de sessão carregado do localStorage para evitar
+ * exceções em caso de dados antigos, parciais ou corrompidos.
+ */
+export function sanitizeSession(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const status = raw.status === 'running' || raw.status === 'finished' || raw.status === 'idle' ? raw.status : null;
+  if (!status) return null;
+
+  const durationMsRaw = Number(raw.durationMs);
+  const durationMs =
+    Number.isFinite(durationMsRaw) && durationMsRaw >= 5000 && durationMsRaw <= 3600000
+      ? durationMsRaw
+      : DEFAULT_DURATION_MS;
+
+  const sessionStartTs =
+    raw.sessionStartTs !== null && raw.sessionStartTs !== undefined && Number.isFinite(Number(raw.sessionStartTs))
+      ? Number(raw.sessionStartTs)
+      : null;
+
+  if ((status === 'running' || status === 'finished') && sessionStartTs === null) {
+    return null;
+  }
+
+  const sessionEndTs =
+    raw.sessionEndTs !== null && raw.sessionEndTs !== undefined && Number.isFinite(Number(raw.sessionEndTs))
+      ? Number(raw.sessionEndTs)
+      : status === 'finished' && sessionStartTs !== null
+      ? sessionStartTs + durationMs
+      : null;
+
+  const contractionsList = Array.isArray(raw.contractions)
+    ? raw.contractions.map(sanitizeContraction).filter(Boolean)
+    : [];
+
+  let activeContraction = null;
+  if (status === 'running' && raw.activeContraction && typeof raw.activeContraction === 'object') {
+    const aStart = Number(raw.activeContraction.startTs);
+    if (Number.isFinite(aStart) && aStart >= 0) {
+      activeContraction = {
+        id:
+          typeof raw.activeContraction.id === 'string' && raw.activeContraction.id
+            ? raw.activeContraction.id
+            : `c_${aStart.toString(36)}`,
+        startTs: aStart,
+        intensity: isValidIntensity(raw.activeContraction.intensity) ? raw.activeContraction.intensity : null,
+      };
+    }
+  }
+
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `du_${(sessionStartTs ?? Date.now()).toString(36)}`,
+    status,
+    sessionStartTs,
+    sessionEndTs,
+    durationMs,
+    endedEarly: Boolean(raw.endedEarly),
+    patientLabel: typeof raw.patientLabel === 'string' ? raw.patientLabel : '',
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+    activeContraction,
+    contractions: recomputeSequences(contractionsList),
+    savedAt: Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : null,
+  };
+}
 
 function readJson(key, fallback) {
   try {
@@ -49,12 +147,13 @@ function removeKey(key) {
 
 export function loadHistory() {
   const data = readJson(KEY_HISTORY, []);
-  return Array.isArray(data) ? data : [];
+  if (!Array.isArray(data)) return [];
+  return data.map(sanitizeSession).filter(Boolean);
 }
 
 /**
- * Insere ou atualiza um registro pelo `id` (evita duplicação se o usuário
- * editar observações ou identificação após já ter salvo).
+ * Insere ou atualiza um registro pelo `id`. Em caso de falha de escrita no
+ * localStorage, preserva e retorna o histórico anterior intacto.
  */
 export function saveHistoryEntry(entry) {
   const history = loadHistory();
@@ -71,13 +170,14 @@ export function saveHistoryEntry(entry) {
     next = [normalized, ...history];
   }
   const ok = writeJson(KEY_HISTORY, next);
-  return { ok, history: next, entry: normalized };
+  return { ok, history: ok ? next : history, entry: ok ? normalized : entry };
 }
 
 export function deleteHistoryEntry(id) {
-  const next = loadHistory().filter((item) => item.id !== id);
+  const prev = loadHistory();
+  const next = prev.filter((item) => item.id !== id);
   const ok = writeJson(KEY_HISTORY, next);
-  return { ok, history: next };
+  return { ok, history: ok ? next : prev };
 }
 
 export function clearHistory() {
@@ -94,9 +194,8 @@ export function saveActiveSession(state) {
 }
 
 export function loadActiveSession() {
-  const state = readJson(KEY_ACTIVE, null);
-  if (!state || typeof state !== 'object' || !state.status) return null;
-  return state;
+  const raw = readJson(KEY_ACTIVE, null);
+  return sanitizeSession(raw);
 }
 
 export function clearActiveSession() {
@@ -105,9 +204,11 @@ export function clearActiveSession() {
 
 export function loadPrefs() {
   const stored = readJson(KEY_PREFS, {});
+  const safe = stored && typeof stored === 'object' ? stored : {};
   return {
-    ...DEFAULT_PREFS,
-    ...(stored && typeof stored === 'object' ? stored : {}),
+    soundEnabled: typeof safe.soundEnabled === 'boolean' ? safe.soundEnabled : DEFAULT_PREFS.soundEnabled,
+    theme: safe.theme === 'dark' ? 'dark' : 'light',
+    reportMode: safe.reportMode === 'short' ? 'short' : 'full',
   };
 }
 
@@ -183,14 +284,40 @@ export function buildHistoryCsv(history) {
   return BOM + rows.join('\r\n') + '\r\n';
 }
 
-export function downloadTextFile(filename, content, mimeType = 'text/plain;charset=utf-8') {
+export async function downloadTextFile(filename, content, mimeType = 'text/plain;charset=utf-8') {
+  const isIOSStandalone =
+    typeof window !== 'undefined' &&
+    (window.navigator?.standalone === true ||
+      ((/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+        window.matchMedia?.('(display-mode: standalone)').matches));
+
+  // No modo Tela de Início do iOS, compartilhar o arquivo evita travar a webview em blob: URL
+  if (isIOSStandalone && typeof File === 'function' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([content], filename, { type: mimeType });
+      if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: filename });
+        return { status: 'shared' };
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        return { status: 'cancelled' };
+      }
+      // Cai para download padrão abaixo
+    }
+  }
+
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Mantém a URL tempo suficiente para confirmação de download no Safari iOS
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return { status: 'downloaded' };
 }

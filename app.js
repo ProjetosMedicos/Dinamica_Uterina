@@ -31,6 +31,7 @@ import {
   copyTextToClipboard,
   formatEvolutionReport,
   formatLocalDate,
+  formatLocalISODate,
   formatLocalTime,
   shareReport,
 } from './js/report.js';
@@ -50,6 +51,7 @@ import {
 } from './js/storage.js';
 
 const INTENSITY_CYCLE = ['fraca', 'moderada', 'forte', null];
+const DOUBLE_TAP_GUARD_MS = 300;
 
 // Permite override opcional via ?duration=<segundos> (útil para testes)
 function resolveDurationMs() {
@@ -71,9 +73,14 @@ let state = createInitialState(configuredDurationMs);
 let currentTab = 'timer'; // 'timer' | 'history'
 let tickTimerId = null;
 let toastTimerId = null;
+let copyResetTimerId = null;
+let detailCopyResetTimerId = null;
 let detailEntryId = null;
 let confirmCallback = null;
 let isSavedCurrent = false;
+let lastContractionStartClickTs = 0;
+let lastFocusedBeforeDetail = null;
+let lastFocusedBeforeConfirm = null;
 
 // Referências DOM
 const els = {
@@ -139,8 +146,9 @@ const els = {
   reportKpiDu: document.getElementById('report-kpi-du'),
   reportKpiDur: document.getElementById('report-kpi-dur'),
   reportKpiInt: document.getElementById('report-kpi-int'),
-  reportUnclassifiedCard: document.getElementById('report-unclassified-card'),
-  reportUnclassifiedList: document.getElementById('report-unclassified-list'),
+  reportContractionsCard: document.getElementById('report-contractions-card'),
+  reportPendingBadge: document.getElementById('report-pending-badge'),
+  reportContractionsList: document.getElementById('report-contractions-list'),
   reportPatientInput: document.getElementById('report-patient-input'),
   reportNotesInput: document.getElementById('report-notes-input'),
   btnFormatFull: document.getElementById('btn-format-full'),
@@ -211,17 +219,25 @@ function showToast(msg, durationMs = 2400) {
   }, durationMs);
 }
 
-function openConfirm({ title, message, okText = 'Confirmar', onConfirm }) {
+function openConfirm({ title, message, okText = 'Confirmar', danger = false, onConfirm }) {
+  lastFocusedBeforeConfirm = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   els.confirmTitle.textContent = title;
   els.confirmMessage.textContent = message;
   els.btnConfirmOk.textContent = okText;
+  els.btnConfirmOk.classList.toggle('primary-btn', !danger);
+  els.btnConfirmOk.classList.toggle('danger-btn', danger);
   confirmCallback = onConfirm;
   els.confirmModal.hidden = false;
+  els.btnConfirmCancel.focus({ preventScroll: true });
 }
 
 function closeConfirm() {
   els.confirmModal.hidden = true;
   confirmCallback = null;
+  if (lastFocusedBeforeConfirm && typeof lastFocusedBeforeConfirm.focus === 'function') {
+    lastFocusedBeforeConfirm.focus({ preventScroll: true });
+  }
+  lastFocusedBeforeConfirm = null;
 }
 
 function applyTheme(theme) {
@@ -271,22 +287,34 @@ function startTickLoop() {
   }, 200);
 }
 
+function completeExpiredSession(expiredState) {
+  state = expiredState;
+  stopTickLoop();
+  persistState();
+  wakeLock.release();
+  audio.playCompletionChime();
+  isSavedCurrent = false;
+  showToast('Tempo concluído! Confira o relatório.');
+  render();
+}
+
+function handlePossibleExpiry(now = Date.now()) {
+  if (state.status !== 'running') return false;
+  const res = checkExpiry(state, now);
+  if (res.expired) {
+    completeExpiredSession(res.state);
+    return true;
+  }
+  return false;
+}
+
 function tick() {
   if (state.status !== 'running') {
     stopTickLoop();
     return;
   }
   const now = Date.now();
-  const res = checkExpiry(state, now);
-  if (res.expired) {
-    state = res.state;
-    stopTickLoop();
-    persistState();
-    wakeLock.release();
-    audio.playCompletionChime();
-    isSavedCurrent = false;
-    showToast('Tempo concluído! Confira o relatório.');
-    render();
+  if (handlePossibleExpiry(now)) {
     return;
   }
   updateTimerDigitsOnly(now);
@@ -303,7 +331,10 @@ function updateTimerDigitsOnly(now = Date.now()) {
 
   if (state.activeContraction) {
     const sec = getActiveContractionSec(state, now);
-    els.activeContractionTimer.textContent = `${formatOffsetMMSS(sec)} · ${sec}s`;
+    els.activeContractionTimer.textContent =
+      sec >= 120
+        ? `${formatOffsetMMSS(sec)} · ${sec}s (≥2 min)`
+        : `${formatOffsetMMSS(sec)} · ${sec}s`;
   }
 }
 
@@ -377,6 +408,7 @@ function renderContractionList() {
         title: `Remover contração #${c.index}?`,
         message: 'Os índices e intervalos das demais contrações serão recalculados automaticamente.',
         okText: 'Remover',
+        danger: true,
         onConfirm: () => {
           state = deleteContraction(state, c.id);
           persistState();
@@ -400,17 +432,19 @@ function renderReportView() {
   const stats = computeStats(state);
   const totalWindowSec = Math.round(state.durationMs / 1000);
   const windowLabel = totalWindowSec % 60 === 0 ? `${Math.round(totalWindowSec / 60)}'` : `${totalWindowSec}s`;
+  const obsLabel = formatOffsetMMSS(stats.observedSec);
 
   if (state.endedEarly) {
     els.reportBannerTitle.textContent = 'Dinâmica encerrada manualmente';
-    els.reportBannerSub.textContent = `Tempo observado: ${formatOffsetMMSS(stats.observedSec)} — confira antes de copiar ou salvar`;
+    els.reportBannerSub.textContent = `Tempo observado: ${obsLabel} — avaliação parcial antes de salvar`;
+    els.reportKpiDu.textContent = `${stats.count}/${obsLabel}`;
   } else {
     els.reportBannerTitle.textContent = 'Dinâmica concluída';
     const durDesc = totalWindowSec === 600 ? '10 minutos completos' : `${windowLabel} concluídos`;
     els.reportBannerSub.textContent = `${durDesc} — confira o relatório abaixo`;
+    els.reportKpiDu.textContent = `${stats.count}/${windowLabel}`;
   }
 
-  els.reportKpiDu.textContent = `${stats.count}/${windowLabel}`;
   els.reportKpiDur.textContent = formatDurationSec(stats.avgDurationSec);
   els.reportKpiInt.textContent = formatIntervalSec(stats.avgIntervalSec);
 
@@ -422,14 +456,26 @@ function renderReportView() {
     els.reportNotesInput.value = state.notes || '';
   }
 
-  // Pendências de classificação
-  const unclassified = state.contractions.filter((c) => !c.intensity);
-  els.reportUnclassifiedCard.hidden = unclassified.length === 0;
-  if (unclassified.length > 0) {
+  // Lista completa e editável de contrações registradas na prévia
+  const totalCount = state.contractions.length;
+  const unclassifiedCount = state.contractions.filter((c) => !c.intensity).length;
+  els.reportContractionsCard.hidden = totalCount === 0;
+  els.reportContractionsCard.classList.toggle('has-pending', unclassifiedCount > 0);
+  if (unclassifiedCount > 0) {
+    els.reportPendingBadge.hidden = false;
+    els.reportPendingBadge.textContent =
+      unclassifiedCount === 1
+        ? '1 sem intensidade'
+        : `${unclassifiedCount} sem intensidade`;
+  } else {
+    els.reportPendingBadge.hidden = true;
+  }
+
+  if (totalCount > 0) {
     const frag = document.createDocumentFragment();
-    for (const c of unclassified) {
+    for (const c of state.contractions) {
       const row = document.createElement('div');
-      row.className = 'unclassified-row';
+      row.className = 'report-contraction-row';
 
       const lbl = document.createElement('span');
       lbl.className = 'pending-label';
@@ -441,12 +487,17 @@ function renderReportView() {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `pill-btn pill-${level}`;
+        const active = c.intensity === level;
+        b.setAttribute('aria-pressed', String(active));
         b.textContent = `${level === 'moderada' ? 'Mod.' : INTENSITY_LABELS[level]} ${INTENSITY_PLUS[level]}`;
         b.addEventListener('click', () => {
-          state = setContractionIntensity(state, c.id, level);
+          const next = c.intensity === level ? null : level;
+          state = setContractionIntensity(state, c.id, next);
           if (isSavedCurrent) {
             const res = saveHistoryEntry(state);
-            history = res.history;
+            if (res.ok) {
+              history = res.history;
+            }
           }
           persistState();
           renderReportView();
@@ -455,17 +506,50 @@ function renderReportView() {
         pills.appendChild(b);
       }
 
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'c-del-btn';
+      del.setAttribute('aria-label', `Remover contração ${c.index}`);
+      del.innerHTML =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>';
+      del.addEventListener('click', () => {
+        openConfirm({
+          title: `Remover contração #${c.index}?`,
+          message: 'Os índices, médias e o texto do relatório serão atualizados automaticamente.',
+          okText: 'Remover',
+          danger: true,
+          onConfirm: () => {
+            state = deleteContraction(state, c.id);
+            if (isSavedCurrent) {
+              const res = saveHistoryEntry(state);
+              if (res.ok) {
+                history = res.history;
+              }
+            }
+            persistState();
+            renderReportView();
+            renderHistoryView();
+            showToast('Contração removida.');
+          },
+        });
+      });
+
       row.appendChild(lbl);
       row.appendChild(pills);
+      row.appendChild(del);
       frag.appendChild(row);
     }
-    els.reportUnclassifiedList.innerHTML = '';
-    els.reportUnclassifiedList.appendChild(frag);
+    els.reportContractionsList.innerHTML = '';
+    els.reportContractionsList.appendChild(frag);
+  } else {
+    els.reportContractionsList.innerHTML = '';
   }
 
   const mode = prefs.reportMode === 'short' ? 'short' : 'full';
   els.btnFormatFull.classList.toggle('active', mode === 'full');
   els.btnFormatShort.classList.toggle('active', mode === 'short');
+  els.btnFormatFull.setAttribute('aria-pressed', String(mode === 'full'));
+  els.btnFormatShort.setAttribute('aria-pressed', String(mode === 'short'));
 
   els.reportPreviewText.textContent = formatEvolutionReport(state, mode);
 
@@ -499,7 +583,11 @@ function renderHistoryView() {
   for (const entry of history) {
     const stats = computeStats(entry);
     const totalSec = Math.round((entry.durationMs || 600000) / 1000);
-    const wLabel = totalSec % 60 === 0 ? `${Math.round(totalSec / 60)}'` : `${totalSec}s`;
+    const wLabel = entry.endedEarly
+      ? formatOffsetMMSS(stats.observedSec)
+      : totalSec % 60 === 0
+      ? `${Math.round(totalSec / 60)}'`
+      : `${totalSec}s`;
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -530,9 +618,12 @@ function renderHistoryView() {
     const meta = document.createElement('div');
     meta.className = 'history-item-meta';
     if (stats.count === 0) {
-      meta.textContent = 'Ausente — nenhuma contração registrada.';
+      meta.textContent = entry.endedEarly
+        ? `Ausente em ${wLabel} (encerrada antes do término).`
+        : 'Ausente — nenhuma contração registrada.';
     } else {
       const parts = [
+        entry.endedEarly ? 'Parcial' : null,
         `Dur. média ${formatDurationSec(stats.avgDurationSec)}`,
         stats.avgIntervalSec ? `Int. médio ${formatIntervalSec(stats.avgIntervalSec)}` : null,
         stats.intensitySummary,
@@ -551,16 +642,24 @@ function renderHistoryView() {
 function openDetailModal(entryId) {
   const entry = history.find((item) => item.id === entryId);
   if (!entry) return;
+  lastFocusedBeforeDetail = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   detailEntryId = entry.id;
   els.detailModalTitle.textContent = entry.patientLabel || 'Dinâmica Uterina';
   els.detailModalSub.textContent = `${formatLocalDate(entry.sessionStartTs)} · ${formatLocalTime(entry.sessionStartTs)} – ${formatLocalTime(entry.sessionEndTs || entry.sessionStartTs)}`;
   els.detailReportText.textContent = formatEvolutionReport(entry, 'full');
+  els.btnDetailCopy.classList.remove('is-copied');
+  els.btnDetailCopy.textContent = 'Copiar';
   els.detailModal.hidden = false;
+  els.btnCloseDetail.focus({ preventScroll: true });
 }
 
 function closeDetailModal() {
   els.detailModal.hidden = true;
   detailEntryId = null;
+  if (lastFocusedBeforeDetail && typeof lastFocusedBeforeDetail.focus === 'function') {
+    lastFocusedBeforeDetail.focus({ preventScroll: true });
+  }
+  lastFocusedBeforeDetail = null;
 }
 
 function render() {
@@ -649,6 +748,46 @@ function render() {
 // Eventos
 // ============================================================================
 
+// Recupera AudioContext / Wake Lock no primeiro toque após reload ou suspensão do iOS
+document.addEventListener(
+  'pointerdown',
+  () => {
+    if (state.status !== 'running') return;
+    audio.unlock();
+    const wlMode = wakeLock.getMode();
+    if (wlMode !== 'native' && wlMode !== 'fallback') {
+      wakeLock.acquire();
+    }
+  },
+  { passive: true }
+);
+
+// Fecha modais ativos via tecla Escape
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  if (!els.confirmModal.hidden) {
+    closeConfirm();
+  } else if (!els.detailModal.hidden) {
+    closeDetailModal();
+  }
+});
+
+// Mantém histórico e preferências sincronizados entre múltiplas abas
+window.addEventListener('storage', (ev) => {
+  if (ev.key === 'du_history_v1') {
+    history = loadHistory();
+    isSavedCurrent = state.status === 'finished' && history.some((item) => item.id === state.id);
+    render();
+  } else if (ev.key === 'du_prefs_v1') {
+    prefs = loadPrefs();
+    applyTheme(prefs.theme);
+    applySoundPref(prefs.soundEnabled);
+    if (state.status === 'finished') {
+      renderReportView();
+    }
+  }
+});
+
 els.btnSoundToggle.addEventListener('click', () => {
   const next = !audio.isEnabled();
   applySoundPref(next);
@@ -698,25 +837,36 @@ els.btnStartSession.addEventListener('click', () => {
   );
   currentTab = 'timer';
   isSavedCurrent = false;
+  lastContractionStartClickTs = 0;
   persistState();
   startTickLoop();
   render();
 });
 
 els.btnStartContraction.addEventListener('click', () => {
+  const now = Date.now();
+  if (handlePossibleExpiry(now)) return;
   audio.unlock();
-  state = startContraction(state, Date.now());
+  lastContractionStartClickTs = now;
+  state = startContraction(state, now);
   persistState();
   render();
 });
 
 els.btnStopContraction.addEventListener('click', () => {
-  state = stopContraction(state, Date.now());
+  const now = Date.now();
+  if (handlePossibleExpiry(now)) return;
+  // Evita duplo toque acidental (bounce) logo após iniciar contração
+  if (lastContractionStartClickTs && now - lastContractionStartClickTs < DOUBLE_TAP_GUARD_MS) {
+    return;
+  }
+  state = stopContraction(state, now);
   persistState();
   render();
 });
 
 els.btnDiscardContraction.addEventListener('click', () => {
+  if (handlePossibleExpiry(Date.now())) return;
   state = discardActiveContraction(state);
   persistState();
   render();
@@ -725,6 +875,7 @@ els.btnDiscardContraction.addEventListener('click', () => {
 
 for (const btn of els.intensityBtns) {
   btn.addEventListener('click', () => {
+    if (handlePossibleExpiry(Date.now())) return;
     const level = btn.dataset.intensity;
     const current = state.activeContraction?.intensity;
     state = setActiveIntensity(state, current === level ? null : level);
@@ -737,6 +888,7 @@ for (const btn of els.intensityBtns) {
 
 document.querySelectorAll('[data-pending-intensity]').forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (handlePossibleExpiry(Date.now())) return;
     const last = state.contractions[state.contractions.length - 1];
     if (!last) return;
     state = setContractionIntensity(state, last.id, btn.dataset.pendingIntensity);
@@ -748,10 +900,13 @@ document.querySelectorAll('[data-pending-intensity]').forEach((btn) => {
 els.btnEndEarly.addEventListener('click', () => {
   openConfirm({
     title: 'Encerrar dinâmica agora?',
-    message: 'A prévia do relatório será gerada com o tempo e as contrações registradas até o momento.',
+    message: 'A prévia do relatório será gerada como avaliação parcial com o tempo e as contrações registradas até o momento.',
     okText: 'Encerrar',
+    danger: true,
     onConfirm: () => {
-      state = finishSession(state, Date.now(), true);
+      const now = Date.now();
+      if (handlePossibleExpiry(now)) return;
+      state = finishSession(state, now, true);
       stopTickLoop();
       wakeLock.release();
       isSavedCurrent = false;
@@ -765,7 +920,8 @@ els.btnEndEarly.addEventListener('click', () => {
 els.reportPatientInput.addEventListener('input', () => {
   state = { ...state, patientLabel: els.reportPatientInput.value };
   if (isSavedCurrent) {
-    history = saveHistoryEntry(state).history;
+    const res = saveHistoryEntry(state);
+    if (res.ok) history = res.history;
   }
   persistState();
   els.reportPreviewText.textContent = formatEvolutionReport(
@@ -778,7 +934,8 @@ els.reportPatientInput.addEventListener('input', () => {
 els.reportNotesInput.addEventListener('input', () => {
   state = { ...state, notes: els.reportNotesInput.value };
   if (isSavedCurrent) {
-    history = saveHistoryEntry(state).history;
+    const res = saveHistoryEntry(state);
+    if (res.ok) history = res.history;
   }
   persistState();
   els.reportPreviewText.textContent = formatEvolutionReport(
@@ -802,12 +959,14 @@ els.btnCopyReport.addEventListener('click', async () => {
   const text = formatEvolutionReport(state, mode);
   const ok = await copyTextToClipboard(text);
   if (ok) {
+    if (copyResetTimerId) clearTimeout(copyResetTimerId);
     els.btnCopyReport.classList.add('is-copied');
     els.copyBtnLabel.textContent = 'Copiado!';
     showToast('Relatório copiado.');
-    setTimeout(() => {
+    copyResetTimerId = setTimeout(() => {
       els.btnCopyReport.classList.remove('is-copied');
       els.copyBtnLabel.textContent = 'Copiar';
+      copyResetTimerId = null;
     }, 2000);
   } else {
     showToast('Não foi possível copiar automaticamente.');
@@ -862,6 +1021,7 @@ els.btnNewSession.addEventListener('click', () => {
       title: 'Iniciar nova dinâmica?',
       message: 'Esta avaliação ainda não foi salva no histórico local. Deseja descartá-la?',
       okText: 'Descartar',
+      danger: true,
       onConfirm: proceed,
     });
   } else {
@@ -870,18 +1030,26 @@ els.btnNewSession.addEventListener('click', () => {
 });
 
 // Histórico
-els.btnExportTxt.addEventListener('click', () => {
+els.btnExportTxt.addEventListener('click', async () => {
   const content = buildHistoryTxt(history);
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  downloadTextFile(`dinamica-uterina-${dateStamp}.txt`, content, 'text/plain;charset=utf-8');
-  showToast('Exportação TXT iniciada.');
+  const dateStamp = formatLocalISODate();
+  const res = await downloadTextFile(`dinamica-uterina-${dateStamp}.txt`, content, 'text/plain;charset=utf-8');
+  if (res?.status === 'shared') {
+    showToast('Arquivo TXT compartilhado.');
+  } else if (res?.status === 'downloaded') {
+    showToast('Exportação TXT iniciada.');
+  }
 });
 
-els.btnExportCsv.addEventListener('click', () => {
+els.btnExportCsv.addEventListener('click', async () => {
   const content = buildHistoryCsv(history);
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  downloadTextFile(`dinamica-uterina-${dateStamp}.csv`, content, 'text/csv;charset=utf-8');
-  showToast('Exportação CSV iniciada.');
+  const dateStamp = formatLocalISODate();
+  const res = await downloadTextFile(`dinamica-uterina-${dateStamp}.csv`, content, 'text/csv;charset=utf-8');
+  if (res?.status === 'shared') {
+    showToast('Arquivo CSV compartilhado.');
+  } else if (res?.status === 'downloaded') {
+    showToast('Exportação CSV iniciada.');
+  }
 });
 
 els.btnClearHistory.addEventListener('click', () => {
@@ -889,6 +1057,7 @@ els.btnClearHistory.addEventListener('click', () => {
     title: 'Limpar todo o histórico?',
     message: `Isso removerá permanentemente ${history.length} ${history.length === 1 ? 'registro' : 'registros'} deste aparelho.`,
     okText: 'Limpar tudo',
+    danger: true,
     onConfirm: () => {
       history = clearHistory();
       isSavedCurrent = false;
@@ -908,7 +1077,19 @@ els.btnDetailCopy.addEventListener('click', async () => {
   const entry = history.find((item) => item.id === detailEntryId);
   if (!entry) return;
   const ok = await copyTextToClipboard(formatEvolutionReport(entry, 'full'));
-  showToast(ok ? 'Relatório copiado.' : 'Falha ao copiar.');
+  if (ok) {
+    if (detailCopyResetTimerId) clearTimeout(detailCopyResetTimerId);
+    els.btnDetailCopy.classList.add('is-copied');
+    els.btnDetailCopy.textContent = 'Copiado!';
+    showToast('Relatório copiado.');
+    detailCopyResetTimerId = setTimeout(() => {
+      els.btnDetailCopy.classList.remove('is-copied');
+      els.btnDetailCopy.textContent = 'Copiar';
+      detailCopyResetTimerId = null;
+    }, 2000);
+  } else {
+    showToast('Falha ao copiar.');
+  }
 });
 
 els.btnDetailShare.addEventListener('click', async () => {
@@ -932,14 +1113,20 @@ els.btnDetailDelete.addEventListener('click', () => {
     title: 'Excluir este registro?',
     message: 'Essa ação remove permanentemente esta dinâmica do histórico local.',
     okText: 'Excluir',
+    danger: true,
     onConfirm: () => {
-      history = deleteHistoryEntry(entry.id).history;
-      if (state.id === entry.id) {
-        isSavedCurrent = false;
+      const res = deleteHistoryEntry(entry.id);
+      if (res.ok) {
+        history = res.history;
+        if (state.id === entry.id) {
+          isSavedCurrent = false;
+        }
+        closeDetailModal();
+        render();
+        showToast('Registro excluído.');
+      } else {
+        showToast('Não foi possível excluir do armazenamento local.');
       }
-      closeDetailModal();
-      render();
-      showToast('Registro excluído.');
     },
   });
 });
@@ -1018,8 +1205,8 @@ function init() {
       showToast('Dinâmica finalizada enquanto o app estava em segundo plano.');
     } else {
       startTickLoop();
-      // Em retomada após reload, não podemos auto-reproduzir vídeo sem gesto,
-      // mas tentamos Wake Lock nativo se suportado.
+      // Em retomada após reload, tenta Wake Lock nativo se suportado;
+      // o fallback iOS será reativado automaticamente no primeiro toque (pointerdown).
       wakeLock.acquire();
     }
   } else if (savedActive && savedActive.status === 'finished') {

@@ -3,6 +3,7 @@
   "short_name": "Dinâmica",
   "description": "Cronômetro obstétrico mobile-first para avaliação de dinâmica uterina em 10 minutos, com funcionamento 100% local e offline.",
   "lang": "pt-BR",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

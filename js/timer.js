@@ -87,11 +87,17 @@ export function startContraction(state, now = Date.now()) {
   if (now >= maxEnd) {
     return finishSession(state, maxEnd, false);
   }
+  const lastStartTs =
+    state.contractions.length > 0
+      ? Math.max(...state.contractions.map((c) => c.startTs))
+      : state.sessionStartTs;
+  const clampedStartTs = Math.max(state.sessionStartTs, lastStartTs, now);
+
   return {
     ...state,
     activeContraction: {
       id: createId('c'),
-      startTs: now,
+      startTs: clampedStartTs,
       intensity: null,
     },
   };
